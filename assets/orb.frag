@@ -10,7 +10,6 @@ uniform vec4 touch; // reach x/y, intro scale, echo
 #define uNear motion.w
 #define uAwake (motion.w*0.18)
 #define uEcho vec2(touch.w*0.55, (1.0-touch.w)*(1.0-touch.w))
-#define uBackground vec3(0.0)
 #define uColor1 vec3(0.611765,0.262745,0.996078)
 #define uColor2 vec3(0.298039,0.760784,0.913725)
 #define uColor3 vec3(0.062745,0.078431,0.6)
@@ -60,7 +59,6 @@ vec4 draw(vec2 uv) {
   float ang = atan(dir.y, dir.x);
   float invLen = len > 0.0 ? 1.0 / len : 0.0;
   float near = facing * uNear;
-  float bgLuminance = dot(uBackground, vec3(0.299, 0.587, 0.114));
 
   float n0 = snoise3(vec3(uv * 0.65, uTime * 0.5)) * 0.5 + 0.5;
   float r0 = mix(0.8 - 0.04 * uWobble, 0.8 + 0.04 * uWobble, n0);
@@ -69,7 +67,7 @@ vec4 draw(vec2 uv) {
   v0 *= smoothstep(r0 * 1.05, r0, len);
   float reach = max(uBleed, 0.04);
   float innerFade = smoothstep(r0 * (1.0 - 0.2 * reach), r0 * (1.0 - 0.05 * reach), len);
-  v0 *= mix(innerFade, 1.0, bgLuminance * 0.7 * min(uBleed, 1.0));
+  v0 *= innerFade;
   float body = smoothstep(0.8 - 0.2 * reach, 0.8, len);
   float cl = cos(ang + uSwirl) * 0.5 + 0.5;
 
@@ -88,7 +86,6 @@ vec4 draw(vec2 uv) {
   float v3 = body;
 
   vec3 colBase = mix(uColor1, uColor2, cl);
-  float fadeAmount = mix(1.0, 0.1, bgLuminance);
 
   float echoD = abs(len - r0 - uEcho.x);
   float echo = light1(1.0, 60.0, echoD) * smoothstep(0.12, 0.0, echoD) * uEcho.y;
@@ -97,14 +94,8 @@ vec4 draw(vec2 uv) {
   darkCol = (darkCol + v1) * v2 * v3 * (1.0 + uAwake + near * 0.35) + mix(colBase, vec3(1.0), 0.25) * heat * (0.28 + near * 0.3);
   darkCol = clamp(darkCol + colBase * (bloom * 0.1 + echo), 0.0, 1.0);
 
-  vec3 lightCol = (colBase + v1) * mix(1.0, v2 * v3, fadeAmount);
-  lightCol = mix(uBackground, lightCol, clamp(v0 + echo, 0.0, 1.0));
-  lightCol = mix(lightCol, colBase, clamp(v0, 0.0, 1.0) * clamp(near * 0.4 + uAwake, 0.0, 0.6));
-  lightCol = clamp(mix(lightCol, vec3(1.0), clamp(v1 * 0.35, 0.0, 0.6)), 0.0, 1.0);
-
-  vec3 finalCol = mix(darkCol, lightCol, bgLuminance);
-  float alpha = max(max(finalCol.r, finalCol.g), finalCol.b);
-  return vec4(finalCol / (alpha + 1e-5), alpha);
+  float alpha = max(max(darkCol.r, darkCol.g), darkCol.b);
+  return vec4(darkCol / (alpha + 1e-5), alpha);
 }
 
 

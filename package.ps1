@@ -39,7 +39,13 @@ try {
         'Build information and dependencies: https://www.gyan.dev/ffmpeg/builds/'
     )
     Copy-Item -LiteralPath (Join-Path $metadata.target_directory 'release\orbit.exe') -Destination (Join-Path $release 'Orbit.exe') -Force
-    Copy-Item -LiteralPath (Join-Path $root 'scripts') -Destination $release -Recurse -Force
+    $scripts = Join-Path $root 'scripts'
+    foreach ($script in Get-ChildItem -LiteralPath $scripts -Filter '*.py' -File -Recurse) {
+        $relative = $script.FullName.Substring($scripts.Length + 1)
+        $output = Join-Path (Join-Path $release 'scripts') $relative
+        New-Item -ItemType Directory -Path (Split-Path $output) -Force | Out-Null
+        Copy-Item -LiteralPath $script.FullName -Destination $output -Force
+    }
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $release 'converter-core-LICENSE.txt') -Force
     Copy-Item -LiteralPath 'assets\React-Bits-LICENSE.md' -Destination $release -Force
 } finally { Pop-Location }

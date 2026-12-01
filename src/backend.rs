@@ -28,7 +28,6 @@ pub fn use_packaged_ffmpeg() {
     }
 }
 
-#[derive(Clone)]
 pub struct Target {
     pub id: String,
     pub label: String,
