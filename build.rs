@@ -1,13 +1,19 @@
 use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
-    println!("cargo:rerun-if-changed=assets/orbit.ico");
-    println!("cargo:rerun-if-changed=build.rs");
+    let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
+    let root = if env!("CARGO_PKG_NAME") == "orbit-portable" {
+        manifest.parent().unwrap()
+    } else {
+        &manifest
+    };
+    let icon = root.join("assets/orbit.ico");
+    println!("cargo:rerun-if-changed={}", icon.display());
+    println!("cargo:rerun-if-changed={}", root.join("build.rs").display());
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let icon = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("assets/orbit.ico");
     let source = out.join("orbit.rc");
     let res = out.join("orbit.res");
     fs::write(

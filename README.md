@@ -4,9 +4,14 @@ Orbit is a Windows file converter written in Rust. Drop a file onto the orb to s
 
 ## Run the portable app
 
-1. Download **Orbit-Windows-x64.zip** from the [latest release](https://github.com/oshoubber/Orbit-Rust/releases/latest).
-2. Extract the entire ZIP to a folder and open **Orbit.exe**. Keep the `engines` and `scripts` folders beside it.
-3. Drop a file onto the window, choose an output format, and click **Export file**. Orbit saves beside the source file by default. Use **Save to** to choose another folder.
+Choose a Windows x64 download from the [latest release](https://github.com/oshoubber/Orbit-Rust/releases/latest).
+
+| Download | How to run it |
+| --- | --- |
+| **Orbit-Portable-x64.exe** | Double-click to launch. It unpacks its tools into a temporary folder on each launch and removes that folder when Orbit closes normally. |
+| **Orbit-Windows-x64.zip** | Extract the entire ZIP once and open **Orbit.exe**. Keep the `engines` and `scripts` folders beside it. |
+
+Drop a file onto the window, choose an output format, and click **Export file**. Orbit saves beside the source file by default. Use **Save to** to choose another folder.
 
 For video, open **Advanced** to set the width, height, frame rate, or bitrate, or to remove audio. The portable build includes FFmpeg. Some document, font, and data conversions require additional tools.
 
@@ -22,6 +27,8 @@ cd Orbit-Rust
 ```
 
 The packaging script compiles an optimized build, downloads and verifies FFmpeg, and copies the conversion scripts into `dist\`. The first build requires internet access.
+
+To create both downloadable files, run `.\release.ps1` after `.\package.ps1`. Both downloads appear in `dist\`.
 
 ## Development
 
