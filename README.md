@@ -2,6 +2,8 @@
 
 Orbit is a Windows file converter written in Rust. Drop a file onto the orb to see its available output formats. Conversions run locally.
 
+![Orbit's export screen with a sample MP4 ready to save beside the source file](docs/screenshots/export-settings.png)
+
 Orbit processes files on your PC without uploading them to a conversion service. Some optional document tools can fetch external resources, such as images linked from a document.
 
 Use this release with files you trust. Orbit runs conversion helpers with your Windows account's permissions. The current dependency lockfile includes published advisories affecting archive and XML parsing.
@@ -18,6 +20,8 @@ Choose a Windows x64 download from the [latest release](https://github.com/oshou
 Drop a file onto the window, choose an output format, and click **Export file**. Orbit saves beside the source file by default. Use **Save to** to choose another folder.
 
 For video, open **Advanced** to set the width, height, frame rate, or bitrate, or to remove audio. The portable build includes FFmpeg. Some document, font, and data conversions require additional tools.
+
+![Advanced video settings with a 1280 × 720 resolution, source frame rate, automatic bitrate, and audio enabled](docs/screenshots/video-settings.png)
 
 ## Build from source
 
