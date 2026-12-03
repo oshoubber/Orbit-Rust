@@ -5,7 +5,7 @@ resolver = "3"
 
 [package]
 name = "orbit"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 
@@ -17,6 +17,9 @@ dirs = "6"
 tokio = { version = "1", features = ["rt"] }
 tempfile = "3"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+zune-jpegxl = "0.4.0"
+zune-core = "0.4"
 
 [profile.release]
 opt-level = 2

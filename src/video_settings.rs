@@ -17,6 +17,7 @@ const BITRATES: &[f64] = &[0.5, 1., 2., 4., 6., 8., 12., 16., 25., 40., 60., 100
 
 pub enum Action {
     Apply(VideoSettings),
+    Photo(crate::backend::PhotoSettings),
     Close,
 }
 pub struct Editor {

@@ -1,0 +1,64 @@
+name: Windows release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref_type == 'tag'
+    runs-on: windows-latest
+    env:
+      CARGO_HOME: D:\orbit-cargo
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify version and test
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_NAME -notmatch '^v\d+\.\d+\.\d+$') { throw 'Expected vX.Y.Z' }
+          rustup update stable --no-self-update
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          rustup default stable
+          $meta = cargo metadata --no-deps --format-version 1 --locked | ConvertFrom-Json
+          if ($LASTEXITCODE -or !$meta.packages) { throw 'Missing workspace metadata' }
+          foreach ($pkg in $meta.packages) {
+            if ("v$($pkg.version)" -ne $env:GITHUB_REF_NAME) { throw 'Tag must match both package versions' }
+          }
+          . ./release-paths.ps1
+          cargo test --locked --release --workspace
+      - name: Package portable builds
+        run: |
+          ./package.ps1
+          ./release.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          if-no-files-found: error
+          retention-days: 3
+          path: |
+            dist/Orbit-Portable-x64.exe
+            dist/Orbit-Windows-x64.zip
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+      - name: Publish both downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          test -s Orbit-Portable-x64.exe && test -s Orbit-Windows-x64.zip || exit 1
+          gh release create "$GITHUB_REF_NAME" Orbit-Portable-x64.exe Orbit-Windows-x64.zip --verify-tag --title "Orbit $GITHUB_REF_NAME" --notes-from-tag

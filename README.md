@@ -23,6 +23,8 @@ For video, open **Advanced** to set the width, height, frame rate, or bitrate, o
 
 ![Advanced video settings with a 1280 × 720 resolution, source frame rate, automatic bitrate, and audio enabled](docs/screenshots/video-settings.png)
 
+For images, select **JPG (image)** to show **Advanced**. Set quality and the background color used to blend transparency. Choose **JXL** for lossless JPEG XL export with transparency.
+
 ## Build from source
 
 On Windows x64, install Git, stable Rust with the **MSVC** toolchain, and Visual Studio Build Tools with **Desktop development with C++** and a Windows SDK. Then build and launch Orbit from PowerShell 7.
@@ -39,6 +41,8 @@ The packaging script compiles an optimized build, downloads and verifies FFmpeg,
 For public release builds, set `$env:CARGO_HOME` to a cache outside your Windows profile before running `.\package.ps1` (for example, `D:\cargo-cache` on a machine with a D drive). Then run `.\release.ps1`. It checks both executables for Windows profile paths and places the two downloads in `dist\`.
 
 ## Development
+
+To publish a release, update both package versions and Cargo.lock, commit, and push an annotated `vX.Y.Z` tag. GitHub Actions tests the tagged build and publishes both Windows downloads using the tag message as release notes.
 
 From the repository root, use `cargo run --locked` to launch a development build and `cargo test --locked` to run the tests. For media conversions with the bundled FFmpeg, run the packaged app from `dist\`.
 

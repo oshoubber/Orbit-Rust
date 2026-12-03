@@ -93,7 +93,13 @@ pub struct Job {
     pub fraction: Option<f32>,
 }
 
-pub fn start(input: PathBuf, target: String, dest: Option<PathBuf>, video: VideoSettings) -> Job {
+pub fn start(
+    input: PathBuf,
+    target: String,
+    dest: Option<PathBuf>,
+    video: VideoSettings,
+    photo: PhotoSettings,
+) -> Job {
     let (tx, events) = mpsc::channel();
     std::thread::spawn(move || {
         let progress = tx.clone();
@@ -102,9 +108,16 @@ pub fn start(input: PathBuf, target: String, dest: Option<PathBuf>, video: Video
             .build()
             .map_err(|e| e.to_string())
             .and_then(|rt| {
-                rt.block_on(export(&input, &target, dest.as_deref(), video, move |v| {
-                    let _ = progress.send(Event::Progress(v));
-                }))
+                rt.block_on(export(
+                    &input,
+                    &target,
+                    dest.as_deref(),
+                    video,
+                    photo,
+                    move |v| {
+                        let _ = progress.send(Event::Progress(v));
+                    },
+                ))
             });
         let _ = tx.send(Event::Done(result));
     });
@@ -120,6 +133,7 @@ async fn export(
     target: &str,
     destination: Option<&Path>,
     video: VideoSettings,
+    photo: PhotoSettings,
     on_progress: impl Fn(f32) + Send + Sync + 'static,
 ) -> Result<PathBuf, String> {
     let folder = destination
@@ -139,7 +153,26 @@ async fn export(
         ..Default::default()
     };
     let ext = formats::extension_of(input);
-    let produced = if is_video(input)
+    let produced = if target == "jxl" || target == "jpg-image" && photo_input(input) {
+        let source = if photo_input(input) {
+            input.to_owned()
+        } else {
+            converter_core::convert_file(&cfg, input, "png-image", opts)
+                .await
+                .map_err(|e| e.message)?
+                .into_iter()
+                .next()
+                .ok_or("No image produced.")?
+        };
+        let mut name = input
+            .file_stem()
+            .ok_or("Missing image name")?
+            .to_os_string();
+        name.push(if target == "jxl" { ".jxl" } else { ".jpg" });
+        let output = stage.path().join(name);
+        write_photo(&source, &output, target == "jxl", photo)?;
+        output
+    } else if is_video(input)
         && (video != VideoSettings::default() || ext.trim_start_matches('.') == target)
     {
         export_video(&cfg, input, target, stage.path(), video, on_progress).await?
@@ -263,6 +296,43 @@ fn resolution_filter(width: Option<u32>, height: Option<u32>) -> Option<String> 
 mod tests {
     use super::*;
     #[test]
+    fn transparent_png_exports_with_matte_or_alpha() {
+        let root = tempfile::tempdir().unwrap();
+        let png = root.path().join("edge.png");
+        let source = image::RgbaImage::from_pixel(24, 24, image::Rgba([255u8, 0, 0, 1]));
+        source.save(&png).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        for (id, background, expected) in [
+            ("jpg-image", 0, 0),
+            ("jpg-image", 0xffffff, 255),
+            ("jxl", 0, 0),
+        ] {
+            assert!(targets(&png).iter().any(|t| t.id == id));
+            let output = rt
+                .block_on(export(
+                    &png,
+                    id,
+                    None,
+                    VideoSettings::default(),
+                    PhotoSettings {
+                        quality: 95,
+                        background,
+                    },
+                    |_| {},
+                ))
+                .unwrap();
+            if id == "jxl" {
+                assert!(std::fs::read(output).unwrap().starts_with(&[0xff, 0x0a]));
+            } else {
+                let px = image::open(output).unwrap().to_rgb8().get_pixel(0, 0).0;
+                assert!(px.iter().all(|v| v.abs_diff(expected) <= 3));
+            }
+        }
+    }
+    #[test]
     fn mixed_format_exports_and_safe_names() {
         let root = tempfile::tempdir().unwrap();
         let input = root.path().join("sample.json");
@@ -285,6 +355,7 @@ mod tests {
                 "csv",
                 dest,
                 VideoSettings::default(),
+                PhotoSettings::default(),
                 |_| {},
             ))
             .unwrap()
@@ -296,4 +367,94 @@ mod tests {
         let other = tempfile::tempdir().unwrap();
         assert_eq!(go(Some(other.path())), other.path().join("sample.csv"));
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct PhotoSettings {
+    pub quality: u8,
+    pub background: u32,
+}
+impl Default for PhotoSettings {
+    fn default() -> Self {
+        Self {
+            quality: 90,
+            background: 0,
+        }
+    }
+}
+pub fn photo_input(path: &Path) -> bool {
+    matches!(
+        formats::extension_of(path).as_str(),
+        ".png"
+            | ".apng"
+            | ".jpeg"
+            | ".jpg"
+            | ".bmp"
+            | ".gif"
+            | ".ico"
+            | ".tiff"
+            | ".tif"
+            | ".webp"
+            | ".qoi"
+            | ".tga"
+            | ".pnm"
+            | ".ppm"
+            | ".pgm"
+            | ".pam"
+    )
+}
+fn write_photo(
+    input: &Path,
+    output: &Path,
+    jxl: bool,
+    settings: PhotoSettings,
+) -> Result<(), String> {
+    use zune_core::{bit_depth::BitDepth, colorspace::ColorSpace, options::EncoderOptions};
+    let img = image::ImageReader::open(input)
+        .map_err(|e| e.to_string())?
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?
+        .decode()
+        .map_err(|e| e.to_string())?;
+    if jxl {
+        let high = img.color().bits_per_pixel() / u16::from(img.color().channel_count()) > 8;
+        let options = EncoderOptions::new(
+            img.width() as usize,
+            img.height() as usize,
+            ColorSpace::RGBA,
+            if high {
+                BitDepth::Sixteen
+            } else {
+                BitDepth::Eight
+            },
+        );
+        let bytes = if high {
+            img.into_rgba16()
+                .into_raw()
+                .into_iter()
+                .flat_map(u16::to_ne_bytes)
+                .collect()
+        } else {
+            img.into_rgba8().into_raw()
+        };
+        let encoded = zune_jpegxl::JxlSimpleEncoder::new(&bytes, options)
+            .encode()
+            .map_err(|e| format!("JPEG XL encoding failed: {e:?}"))?;
+        return std::fs::write(output, encoded).map_err(|e| e.to_string());
+    }
+    let rgba = img.into_rgba8();
+    let [_, r, g, b] = settings.background.to_be_bytes();
+    let rgb = image::RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+        let [red, green, blue, a] = rgba.get_pixel(x, y).0;
+        let mix = |c: u8, bg: u8| {
+            ((u32::from(c) * u32::from(a) + u32::from(bg) * (255 - u32::from(a)) + 127) / 255) as u8
+        };
+        image::Rgb([mix(red, r), mix(green, g), mix(blue, b)])
+    });
+    let mut writer =
+        std::io::BufWriter::new(std::fs::File::create(output).map_err(|e| e.to_string())?);
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, settings.quality)
+        .encode_image(&rgb)
+        .map_err(|e| e.to_string())?;
+    std::io::Write::flush(&mut writer).map_err(|e| e.to_string())
 }

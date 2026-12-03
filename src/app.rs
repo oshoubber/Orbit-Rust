@@ -1,8 +1,9 @@
 use crate::{
     backend::{self, Event, Job, Target, VideoSettings},
+    image_settings::PanelEditor as Editor,
     paint::*,
     platform,
-    video_settings::{Action, Editor},
+    video_settings::Action,
 };
 use macroquad::prelude::*;
 use std::{
@@ -119,6 +120,7 @@ pub struct App {
     input_size: u64,
     options: Vec<Target>,
     video_source: bool,
+    photo: backend::PhotoSettings,
     video: VideoSettings,
     editor: Option<Editor>,
     panel_transition: PanelTransition,
@@ -163,6 +165,7 @@ impl App {
             input_size: 0,
             options: vec![],
             video_source: false,
+            photo: Default::default(),
             video: Default::default(),
             editor: None,
             panel_transition: PanelTransition::default(),
@@ -203,6 +206,7 @@ impl App {
         self.options = backend::targets(&path);
         self.video_source = path.is_file() && backend::is_video(&path);
         self.video = VideoSettings::default();
+        self.photo = Default::default();
         self.editor = None;
         if self.focus == 4 {
             self.focus = 0;
@@ -317,6 +321,7 @@ impl App {
             t.id.clone(),
             self.dest.clone(),
             self.video,
+            self.photo,
         ));
         self.output = None;
         self.error = None;
@@ -435,7 +440,11 @@ impl App {
         } else {
             if is_key_pressed(KeyCode::Tab) {
                 let back = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
-                let count = if self.video_source { 5 } else { 4 };
+                let count = if self.video_source || self.jpeg_settings() {
+                    5
+                } else {
+                    4
+                };
                 self.focus = (self.focus + if back { count - 1 } else { 1 }) % count;
                 self.key_focus = true;
             }
@@ -444,7 +453,7 @@ impl App {
                     0 => self.pick(Pick::Source),
                     1 if !self.options.is_empty() => self.toggle(Menu::Format),
                     2 => self.toggle(Menu::Destination),
-                    4 if self.video_source => self.open_editor(),
+                    4 if self.video_source || self.jpeg_settings() => self.open_editor(),
                     3 => {
                         if let Some(out) = &self.output {
                             platform::reveal(out)
@@ -632,6 +641,13 @@ impl App {
             }
         }
     }
+    fn jpeg_settings(&self) -> bool {
+        self.input.as_deref().is_some_and(backend::photo_input)
+            && self
+                .options
+                .get(self.selected)
+                .is_some_and(|t| t.id == "jpg-image")
+    }
     fn open_editor(&mut self) {
         self.menu = None;
         self.menu_anim = 0.;
@@ -640,9 +656,20 @@ impl App {
             switch_at: get_time() + PANEL_FADE_OUT,
             closing: false,
         };
-        self.editor = Some(Editor::new(self.video));
+        self.editor = Some(if self.jpeg_settings() {
+            Editor::Photo(crate::image_settings::PhotoEditor::new(self.photo))
+        } else {
+            Editor::Video(crate::video_settings::Editor::new(self.video))
+        });
     }
     fn finish_editor(&mut self, action: Action) {
+        if let Action::Photo(settings) = action {
+            if self.photo != settings {
+                self.output = None;
+                self.error = None;
+            }
+            self.photo = settings;
+        }
         if let Action::Apply(settings) = action {
             if settings != self.video {
                 self.output = None;
@@ -697,14 +724,18 @@ impl App {
         let w = r.w - 2. * pad;
         self.fonts
             .text("Export settings", x, r.y + 45., 25, true, rgb(0xf0edf7));
-        if self.video_source {
+        if self.video_source || self.jpeg_settings() {
             let area = Rect::new(r.right() - pad - 88., r.y + 21., 88., 30.);
             let (v, open) = self.ui.hit(
                 "advanced-video",
                 area,
                 interactive && self.job.is_none() && self.picker.is_none() && self.menu.is_none(),
             );
-            let changed = self.video != VideoSettings::default();
+            let changed = if self.jpeg_settings() {
+                self.photo != Default::default()
+            } else {
+                self.video != VideoSettings::default()
+            };
             boxy(
                 area,
                 8.,
