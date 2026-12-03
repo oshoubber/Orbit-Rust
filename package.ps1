@@ -1,6 +1,7 @@
 param([string]$Destination = (Join-Path $PSScriptRoot 'dist'))
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
+. "$PSScriptRoot/release-paths.ps1"
 try {
     cargo build --locked --release
     if ($LASTEXITCODE -ne 0) { throw 'Rust build failed.' }
@@ -48,4 +49,4 @@ try {
     }
     Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $release 'converter-core-LICENSE.txt') -Force
     Copy-Item -LiteralPath 'assets\React-Bits-LICENSE.md' -Destination $release -Force
-} finally { Pop-Location }
+} finally { $env:CARGO_ENCODED_RUSTFLAGS = $previousRustFlags; Pop-Location }

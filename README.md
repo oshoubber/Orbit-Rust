@@ -2,6 +2,10 @@
 
 Orbit is a Windows file converter written in Rust. Drop a file onto the orb to see its available output formats. Conversions run locally.
 
+Orbit processes files on your PC without uploading them to a conversion service. Some optional document tools can fetch external resources, such as images linked from a document.
+
+Use this release with files you trust. Orbit runs conversion helpers with your Windows account's permissions. The current dependency lockfile includes published advisories affecting archive and XML parsing.
+
 ## Run the portable app
 
 Choose a Windows x64 download from the [latest release](https://github.com/oshoubber/Orbit-Rust/releases/latest).
@@ -28,8 +32,12 @@ cd Orbit-Rust
 
 The packaging script compiles an optimized build, downloads and verifies FFmpeg, and copies the conversion scripts into `dist\`. The first build requires internet access.
 
-To create both downloadable files, run `.\release.ps1` after `.\package.ps1`. Both downloads appear in `dist\`.
+For public release builds, set `$env:CARGO_HOME` to a cache outside your Windows profile before running `.\package.ps1` (for example, `D:\cargo-cache` on a machine with a D drive). Then run `.\release.ps1`. It checks both executables for Windows profile paths and places the two downloads in `dist\`.
 
 ## Development
 
 From the repository root, use `cargo run --locked` to launch a development build and `cargo test --locked` to run the tests. For media conversions with the bundled FFmpeg, run the packaged app from `dist\`.
+
+## Credits
+
+Orbit uses [converter-core](https://github.com/Samad126/converter-core) for file conversions and includes a Windows build of [FFmpeg](https://ffmpeg.org/). The orb shader is adapted from [React Bits](https://www.reactbits.dev/c/backgrounds/orb). The portable downloads include the upstream notices and FFmpeg build information.
