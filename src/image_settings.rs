@@ -155,10 +155,10 @@ impl PhotoEditor {
                 self.focus = i;
                 self.replace = true
             }
-            if i == 1 {
-                if let Ok(color) = u32::from_str_radix(&self.fields[1], 16) {
-                    rr(Rect::new(b.x + 9., b.y + 9., 18., 18.), 4., rgb(color))
-                }
+            if i == 1
+                && let Ok(color) = u32::from_str_radix(&self.fields[1], 16)
+            {
+                rr(Rect::new(b.x + 9., b.y + 9., 18., 18.), 4., rgb(color))
             }
         }
         for (i, (label, hex)) in [("Black", "000000"), ("White", "FFFFFF")]

@@ -1,10 +1,7 @@
-use converter_core::{Config, ConvertOptions, formats, media, progress::Progress};
+use converter_core::{Config, ConvertOptions, formats, media};
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        mpsc::{self, Receiver},
-    },
+    sync::mpsc::{self, Receiver},
     time::Instant,
 };
 
@@ -41,6 +38,8 @@ pub struct VideoSettings {
     pub fps: Option<f64>,
     pub mbps: Option<f64>,
     pub mute: bool,
+    pub target_bytes: Option<u64>,
+    pub share_sdr: bool,
 }
 
 pub fn is_video(path: &Path) -> bool {
@@ -85,12 +84,14 @@ pub fn targets(path: &Path) -> Vec<Target> {
 
 pub enum Event {
     Progress(f32),
+    Encoding(String),
     Done(Result<PathBuf, String>),
 }
 pub struct Job {
     pub started: Instant,
     pub events: Receiver<Event>,
     pub fraction: Option<f32>,
+    pub status: String,
 }
 
 pub fn start(
@@ -115,7 +116,7 @@ pub fn start(
                     video,
                     photo,
                     move |v| {
-                        let _ = progress.send(Event::Progress(v));
+                        let _ = progress.send(v);
                     },
                 ))
             });
@@ -125,6 +126,7 @@ pub fn start(
         started: Instant::now(),
         events,
         fraction: None,
+        status: "Preparing export".into(),
     }
 }
 
@@ -134,7 +136,7 @@ async fn export(
     destination: Option<&Path>,
     video: VideoSettings,
     photo: PhotoSettings,
-    on_progress: impl Fn(f32) + Send + Sync + 'static,
+    on_progress: impl Fn(Event) + Send + Sync + 'static,
 ) -> Result<PathBuf, String> {
     let folder = destination
         .or_else(|| input.parent())
@@ -172,19 +174,8 @@ async fn export(
         let output = stage.path().join(name);
         write_photo(&source, &output, target == "jxl", photo)?;
         output
-    } else if is_video(input)
-        && (video != VideoSettings::default() || ext.trim_start_matches('.') == target)
-    {
-        export_video(&cfg, input, target, stage.path(), video, on_progress).await?
     } else if media::is_media_extension(&ext) {
-        let cb = Arc::new(move |p| {
-            if let Progress::Fraction(f) = p {
-                on_progress(f);
-            }
-        });
-        media::convert_media(&cfg, input, target, opts, cb)
-            .await
-            .map_err(|e| e.message)?
+        crate::encoding::export(&cfg, input, target, stage.path(), video, on_progress).await?
     } else {
         converter_core::convert_file(&cfg, input, target, opts)
             .await
@@ -216,80 +207,6 @@ async fn export(
         }
     }
     unreachable!()
-}
-
-async fn export_video(
-    cfg: &Config,
-    input: &Path,
-    target: &str,
-    stage: &Path,
-    settings: VideoSettings,
-    on_progress: impl Fn(f32) + Send,
-) -> Result<PathBuf, String> {
-    let fmt = formats::matrix()
-        .media
-        .get(target)
-        .filter(|f| f.kind == "video")
-        .ok_or("Choose a video output format.")?;
-    let ffmpeg = converter_core::engines::resolve(
-        converter_core::engines::tool("ffmpeg").unwrap(),
-        cfg,
-        None,
-    )
-    .ok_or("Orbit could not find the bundled FFmpeg executable.")?;
-    let input = std::path::absolute(input).map_err(|e| e.to_string())?;
-    let mut name = input
-        .file_stem()
-        .ok_or("The input file has no name.")?
-        .to_os_string();
-    name.push(&fmt.extension);
-    let output = std::path::absolute(stage.join(name)).map_err(|e| e.to_string())?;
-    let mut args: Vec<String> = ["-nostdin", "-nostats", "-progress", "pipe:1", "-i"]
-        .map(String::from)
-        .into();
-    args.push(input.to_string_lossy().into_owned());
-    if let Some(filter) = resolution_filter(settings.width, settings.height) {
-        args.extend(["-vf".into(), filter]);
-    }
-    if let Some(fps) = settings.fps {
-        args.extend(["-r".into(), fps.to_string()]);
-    }
-    if let Some(mbps) = settings.mbps {
-        args.extend(["-b:v".into(), format!("{}k", (mbps * 1000.).round() as u64)]);
-    }
-    if settings.mute {
-        args.push("-an".into());
-    }
-    args.push(output.to_string_lossy().into_owned());
-    let mut parser = media::FfmpegProgress::default();
-    converter_core::process::run_streaming(
-        &ffmpeg,
-        &args,
-        stage,
-        cfg.media_timeout,
-        &[],
-        move |line| {
-            if let Some(fraction) = parser.feed(line) {
-                on_progress(fraction);
-            }
-        },
-    )
-    .await
-    .map_err(|err| err.message)?
-    .require_ok("ffmpeg")
-    .map_err(|err| err.message)?;
-    Ok(output)
-}
-
-fn resolution_filter(width: Option<u32>, height: Option<u32>) -> Option<String> {
-    match (width, height) {
-        (None, None) => None,
-        (Some(w), None) => Some(format!("scale={w}:-2:reset_sar=1")),
-        (None, Some(h)) => Some(format!("scale=-2:{h}:reset_sar=1")),
-        (Some(w), Some(h)) => Some(format!(
-            "scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2"
-        )),
-    }
 }
 
 #[cfg(test)]
@@ -442,15 +359,20 @@ fn write_photo(
             .map_err(|e| format!("JPEG XL encoding failed: {e:?}"))?;
         return std::fs::write(output, encoded).map_err(|e| e.to_string());
     }
-    let rgba = img.into_rgba8();
-    let [_, r, g, b] = settings.background.to_be_bytes();
-    let rgb = image::RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
-        let [red, green, blue, a] = rgba.get_pixel(x, y).0;
-        let mix = |c: u8, bg: u8| {
-            ((u32::from(c) * u32::from(a) + u32::from(bg) * (255 - u32::from(a)) + 127) / 255) as u8
-        };
-        image::Rgb([mix(red, r), mix(green, g), mix(blue, b)])
-    });
+    let rgb = if img.color().has_alpha() {
+        let rgba = img.into_rgba8();
+        let [_, r, g, b] = settings.background.to_be_bytes();
+        image::RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+            let [red, green, blue, a] = rgba.get_pixel(x, y).0;
+            let mix = |c: u8, bg: u8| {
+                ((u32::from(c) * u32::from(a) + u32::from(bg) * (255 - u32::from(a)) + 127) / 255)
+                    as u8
+            };
+            image::Rgb([mix(red, r), mix(green, g), mix(blue, b)])
+        })
+    } else {
+        img.into_rgb8()
+    };
     let mut writer =
         std::io::BufWriter::new(std::fs::File::create(output).map_err(|e| e.to_string())?);
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut writer, settings.quality)

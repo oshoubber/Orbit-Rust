@@ -337,6 +337,25 @@ impl Editor {
             7.,
             mix(rgb(0xeae2f4), WHITE, v),
         );
+        if r.h > 410. {
+            fonts.text(
+                "Hardware acceleration",
+                x,
+                r.y + 297.,
+                14,
+                true,
+                rgb(0xe3deeb),
+            );
+            fonts.text("Auto", right - 32., r.y + 297., 14, true, rgb(0xcbb2f4));
+            fonts.text(
+                "Uses your GPU when supported.",
+                x,
+                r.y + 318.,
+                13,
+                false,
+                rgb(0xb6a9c4),
+            );
+        }
         if let Some(err) = self.error {
             fonts.text(err, x, r.bottom() - 75., 12, false, rgb(0xffb6a4));
         } else if self.fields[..2].iter().all(|v| !v.is_empty()) {

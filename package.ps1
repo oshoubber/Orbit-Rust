@@ -11,11 +11,11 @@ try {
     $root = Split-Path $core.manifest_path
     $release = $Destination
     New-Item -ItemType Directory -Path $release -Force | Out-Null
-    # Windows Essentials is a static build; Orbit only needs the transcoder.
+    # The full static build includes libplacebo for GPU HDR tone mapping.
     $version = '9.1'
-    $name = "ffmpeg-${version}-essentials_build"
+    $name = "ffmpeg-${version}-full_build"
     $url = "https://github.com/GyanD/codexffmpeg/releases/download/$version/$name.zip"
-    $digest = 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd'
+    $digest = 'f9a83be8f97b8989a223a15e4af234accd0842bacf7c126af5a3aae759785e48'
     $archive = Join-Path $metadata.target_directory "$name.zip"
     if (!(Test-Path -LiteralPath $archive) -or (Get-FileHash -LiteralPath $archive).Hash -ne $digest) {
         $download = "$archive.$PID.part"

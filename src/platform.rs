@@ -8,6 +8,24 @@ use windows_sys::Win32::{
 
 thread_local! { static DROPS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) }; }
 
+/// Driver presence is a hint only. The encoder can still reject a codec or resolution.
+pub fn display_adapters() -> Vec<String> {
+    use windows_sys::Win32::Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW};
+    let mut adapters = Vec::new();
+    for i in 0.. {
+        let mut device = DISPLAY_DEVICEW {
+            cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+            ..Default::default()
+        };
+        // A null device enumerates adapters. Windows writes a single initialized record.
+        if unsafe { EnumDisplayDevicesW(std::ptr::null(), i, &mut device, 0) } == 0 {
+            break;
+        }
+        adapters.push(String::from_utf16_lossy(&device.DeviceID));
+    }
+    adapters
+}
+
 unsafe extern "system" fn hook(
     hwnd: HWND,
     msg: u32,

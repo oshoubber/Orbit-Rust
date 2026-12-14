@@ -1,5 +1,8 @@
+mod video;
+
 use crate::{
     backend::{self, Event, Job, Target, VideoSettings},
+    encoding::{self, Info},
     image_settings::PanelEditor as Editor,
     paint::*,
     platform,
@@ -35,7 +38,7 @@ struct Layout {
     stack: bool,
 }
 impl Layout {
-    fn new() -> Self {
+    fn new(video: bool) -> Self {
         let (sw, sh) = (screen_width().max(1.), screen_height().max(1.));
         let stack = sw / sh < 1.1;
         let scale = if stack {
@@ -47,7 +50,8 @@ impl Layout {
         let (w, h) = (sw / scale, sh / scale);
         let (panel, center, diam) = if stack {
             let pw = (w - 52.).min(460.);
-            let panel = Rect::new((w - pw) / 2., h - 423., pw, 360.);
+            let ph = if video { 444. } else { 360. };
+            let panel = Rect::new((w - pw) / 2., h - ph - 63., pw, ph);
             let height = panel.y - 70.;
             (
                 panel,
@@ -58,7 +62,8 @@ impl Layout {
             // Leave space between the title and the right-aligned Advanced button.
             let pw = (w * 0.325).clamp(342., 430.);
             let margin = (w * 0.055).clamp(32., 85.);
-            let panel = Rect::new(w - margin - pw, (h - 380.) * 0.5 + 6., pw, 380.);
+            let ph = if video { 468. } else { 380. };
+            let panel = Rect::new(w - margin - pw, (h - ph) * 0.5 + 6., pw, ph);
             (
                 panel,
                 vec2((panel.x + margin * 0.45) * 0.5, h * 0.505),
@@ -120,6 +125,16 @@ pub struct App {
     input_size: u64,
     options: Vec<Target>,
     video_source: bool,
+    probe: Option<Receiver<Result<Info, String>>>,
+    info: Option<Info>,
+    compress: bool,
+    share_sdr: bool,
+    size_mb: String,
+    replace_size: bool,
+    mode_anim: f32,
+    range_anim: f32,
+    range_hover: Option<(bool, f64)>,
+    result_summary: String,
     photo: backend::PhotoSettings,
     video: VideoSettings,
     editor: Option<Editor>,
@@ -165,6 +180,16 @@ impl App {
             input_size: 0,
             options: vec![],
             video_source: false,
+            probe: None,
+            info: None,
+            compress: false,
+            share_sdr: false,
+            size_mb: String::new(),
+            replace_size: true,
+            mode_anim: 0.,
+            range_anim: 0.,
+            range_hover: None,
+            result_summary: String::new(),
             photo: Default::default(),
             video: Default::default(),
             editor: None,
@@ -205,13 +230,20 @@ impl App {
         self.error = None;
         self.options = backend::targets(&path);
         self.video_source = path.is_file() && backend::is_video(&path);
+        self.info = None;
+        self.probe = self.video_source.then(|| encoding::inspect(path.clone()));
+        self.compress = false;
+        self.share_sdr = false;
+        self.size_mb.clear();
+        self.mode_anim = 0.;
+        self.range_anim = 0.;
+        self.range_hover = None;
+        self.menu_anim = 0.;
         self.video = VideoSettings::default();
         self.photo = Default::default();
         self.editor = None;
-        if self.focus == 4 {
-            self.focus = 0;
-        }
-        self.selected = 0;
+        self.focus = 0;
+        self.selected = self.options.iter().position(|t| t.id == "mp4").unwrap_or(0);
         self.input_size = path.metadata().map(|m| m.len()).unwrap_or(0);
         if !path.is_file() {
             self.error = Some("Choose a file to convert.".into());
@@ -291,36 +323,49 @@ impl App {
         match self.menu {
             Some(Menu::Format) => {
                 self.selected = n;
+                self.focus = 1;
                 self.output = None;
                 self.error = None;
             }
-            Some(Menu::Destination) => match n {
-                0 => self.dest = None,
-                1 => {
-                    if let Some(d) = dirs::desktop_dir() {
-                        self.dest = Some(d)
-                    } else {
-                        self.pick(Pick::Folder)
+            Some(Menu::Destination) => {
+                self.output = None;
+                match n {
+                    0 => self.dest = None,
+                    1 => {
+                        if let Some(d) = dirs::desktop_dir() {
+                            self.dest = Some(d)
+                        } else {
+                            self.pick(Pick::Folder)
+                        }
                     }
+                    _ => self.pick(Pick::Folder),
                 }
-                _ => self.pick(Pick::Folder),
-            },
+            }
             None => {}
         }
         self.menu = None;
     }
     fn export(&mut self) {
-        if self.job.is_some() {
+        if self.job.is_some() || !self.can_export() {
             return;
         }
         let (Some(p), Some(t)) = (&self.input, self.options.get(self.selected)) else {
             return;
         };
+        let mut settings = if self.compress {
+            VideoSettings {
+                target_bytes: self.target_size(),
+                ..Default::default()
+            }
+        } else {
+            self.video
+        };
+        settings.share_sdr = self.hdr_choice() && self.share_sdr;
         self.job = Some(backend::start(
             p.clone(),
             t.id.clone(),
             self.dest.clone(),
-            self.video,
+            settings,
             self.photo,
         ));
         self.output = None;
@@ -330,6 +375,24 @@ impl App {
         self.echo = 0.;
     }
     fn update(&mut self) {
+        if let Some(probe) = &self.probe {
+            match probe.try_recv() {
+                Ok(Ok(info)) => {
+                    self.size_mb = info.suggested_mb(self.input_size);
+                    self.info = Some(info);
+                    self.probe = None;
+                }
+                Ok(Err(message)) => {
+                    self.error = Some(message);
+                    self.probe = None;
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.error = Some("Could not read video details.".into());
+                    self.probe = None;
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+        }
         if let Some(p) = self.picker.as_ref() {
             match p.result.try_recv() {
                 Ok(v) => {
@@ -352,6 +415,10 @@ impl App {
             let done = loop {
                 match j.events.try_recv() {
                     Ok(Event::Progress(v)) => j.fraction = Some(v.clamp(0., 0.99)),
+                    Ok(Event::Encoding(label)) => {
+                        j.fraction = None;
+                        j.status = label;
+                    }
                     Ok(Event::Done(v)) => break Some(v),
                     Err(TryRecvError::Empty) => break None,
                     Err(_) => {
@@ -360,9 +427,21 @@ impl App {
                 }
             };
             if let Some(result) = done {
+                let elapsed = j.started.elapsed().as_secs_f32();
                 self.job = None;
                 match result {
                     Ok(path) => {
+                        let bytes = path.metadata().map_or(0, |m| m.len());
+                        let saving = if self.compress && self.input_size > bytes {
+                            format!(
+                                "  ·  {:.0}% smaller",
+                                (1. - bytes as f64 / self.input_size as f64) * 100.
+                            )
+                        } else {
+                            String::new()
+                        };
+                        self.result_summary =
+                            format!("{}{saving}  ·  {elapsed:.1}s", file_size(bytes));
                         self.output = Some(path);
                         self.echo = 0.;
                         self.pulse = 0.04;
@@ -391,7 +470,45 @@ impl App {
             return;
         }
         let ctrl = is_key_down(KeyCode::LeftControl) || is_key_down(KeyCode::RightControl);
+        let editing = self.compress
+            && self.focus == 6
+            && self.job.is_none()
+            && self.picker.is_none()
+            && self.menu.is_none();
+        if editing {
+            if is_key_pressed(KeyCode::Backspace) || is_key_pressed(KeyCode::Delete) {
+                if self.replace_size {
+                    self.size_mb.clear();
+                } else {
+                    self.size_mb.pop();
+                }
+                self.replace_size = false;
+                self.output = None;
+                self.error = None;
+            }
+            if ctrl && is_key_pressed(KeyCode::A) {
+                self.replace_size = true;
+            }
+            if is_key_pressed(KeyCode::Up) {
+                self.step_size(true);
+            }
+            if is_key_pressed(KeyCode::Down) {
+                self.step_size(false);
+            }
+        }
         while let Some(ch) = get_char_pressed() {
+            if editing && !ctrl && (ch.is_ascii_digit() || ch == '.') {
+                if self.replace_size {
+                    self.size_mb.clear();
+                }
+                self.replace_size = false;
+                if self.size_mb.len() < 7 && (ch != '.' || !self.size_mb.contains('.')) {
+                    self.size_mb.push(ch);
+                }
+                self.output = None;
+                self.error = None;
+                continue;
+            }
             if self.picker.is_some() || self.job.is_some() || ctrl || !ch.is_ascii_alphanumeric() {
                 continue;
             }
@@ -440,20 +557,53 @@ impl App {
         } else {
             if is_key_pressed(KeyCode::Tab) {
                 let back = is_key_down(KeyCode::LeftShift) || is_key_down(KeyCode::RightShift);
-                let count = if self.video_source || self.jpeg_settings() {
-                    5
-                } else {
-                    4
-                };
-                self.focus = (self.focus + if back { count - 1 } else { 1 }) % count;
+                let mut order = vec![0];
+                if self.video_source {
+                    order.push(5);
+                }
+                order.push(1);
+                if self.compress {
+                    order.push(6);
+                } else if self.video_source || self.jpeg_settings() {
+                    order.push(4);
+                }
+                if self.hdr_choice() {
+                    order.push(7);
+                }
+                order.extend([2, 3]);
+                let i = order.iter().position(|&f| f == self.focus).unwrap_or(0);
+                self.focus = order[(i + if back { order.len() - 1 } else { 1 }) % order.len()];
+                self.replace_size = true;
                 self.key_focus = true;
+            }
+            if self.focus == 5 && (is_key_pressed(KeyCode::Left) || is_key_pressed(KeyCode::Right))
+            {
+                self.change_mode(is_key_pressed(KeyCode::Right));
+            }
+            if self.focus == 7 && (is_key_pressed(KeyCode::Left) || is_key_pressed(KeyCode::Right))
+            {
+                self.share_sdr = is_key_pressed(KeyCode::Right);
+                self.output = None;
+                self.error = None;
             }
             if is_key_pressed(KeyCode::Enter) || is_key_pressed(KeyCode::Space) {
                 match self.focus {
                     0 => self.pick(Pick::Source),
                     1 if !self.options.is_empty() => self.toggle(Menu::Format),
                     2 => self.toggle(Menu::Destination),
-                    4 if self.video_source || self.jpeg_settings() => self.open_editor(),
+                    4 if (self.video_source && !self.compress) || self.jpeg_settings() => {
+                        self.open_editor()
+                    }
+                    5 => self.change_mode(!self.compress),
+                    6 => {
+                        self.focus = 3;
+                        self.key_focus = true;
+                    }
+                    7 if self.hdr_choice() => {
+                        self.share_sdr = !self.share_sdr;
+                        self.output = None;
+                        self.error = None;
+                    }
                     3 => {
                         if let Some(out) = &self.output {
                             platform::reveal(out)
@@ -466,9 +616,12 @@ impl App {
             }
         }
     }
+    pub fn exporting(&self) -> bool {
+        self.job.is_some()
+    }
     pub fn frame(&mut self) {
         self.update();
-        let l = Layout::new();
+        let l = Layout::new(self.video_source);
         self.fonts.layout_scale = l.scale;
         // Camera2D already inverts Y when drawing directly to a window.
         let camera = Camera2D {
@@ -552,7 +705,7 @@ impl App {
         draw_rectangle(c.x - d / 2., c.y - d / 2., d, d, WHITE);
         gl_use_default_material();
         let compact = d < 340.;
-        let title_size = if compact { 27 } else { 38 };
+        let title_size = if compact { 21 } else { 38 };
         let y = c.y;
         if let Some(j) = &self.job {
             let label = j
@@ -571,8 +724,18 @@ impl App {
             );
             self.fonts
                 .center(&label, c.x, y - 5., 22, true, rgb(0xf3f0ff));
-            self.fonts
-                .center("Exporting", c.x, y + 54., title_size, true, rgb(0xf3f0ff));
+            self.fonts.center(
+                if self.compress {
+                    "Compressing"
+                } else {
+                    "Exporting"
+                },
+                c.x,
+                y + 54.,
+                title_size,
+                true,
+                rgb(0xf3f0ff),
+            );
         } else {
             let finished = self.output.is_some();
             let badge = if compact { 34. } else { 46. };
@@ -600,8 +763,23 @@ impl App {
                     rgb(0xd9cefb)
                 },
             );
+            let estimate;
             let title = if finished {
                 "Complete"
+            } else if self.probe.is_some() {
+                "Reading video"
+            } else if self.video_source && self.info.is_none() {
+                "Check file"
+            } else if self.compress && self.estimate().is_ok() {
+                estimate = format!(
+                    "{:.0}% smaller",
+                    (1. - self.target_size().unwrap_or_default() as f64
+                        / self.input_size.max(1) as f64)
+                        * 100.
+                );
+                &estimate
+            } else if self.compress {
+                "Set target size"
             } else if self.input.is_some() && !self.options.is_empty() {
                 "Ready to export"
             } else {
@@ -609,7 +787,9 @@ impl App {
             };
             self.fonts
                 .center(title, c.x, y + 7., title_size, true, rgb(0xf5f3fb));
-            let label = if finished {
+            let label = if finished && compact {
+                "New file"
+            } else if finished {
                 "Choose another file"
             } else if self.input.is_some() {
                 "Replace file"
@@ -617,7 +797,31 @@ impl App {
                 "Browse files"
             };
             let bw = self.fonts.width(label, 14, true) + 46.;
-            let r = Rect::new(c.x - bw / 2., y + 22., bw, 32.);
+            if finished {
+                self.fonts.center(
+                    &self.fonts.fit(
+                        &self.result_summary,
+                        d * 0.71,
+                        if compact { 11 } else { 14 },
+                        true,
+                    ),
+                    c.x,
+                    y + if compact { 25. } else { 32. },
+                    if compact { 11 } else { 14 },
+                    true,
+                    rgb(0xa1e4c8),
+                );
+            }
+            let r = Rect::new(
+                c.x - bw / 2.,
+                y + if finished {
+                    if compact { 33. } else { 49. }
+                } else {
+                    22.
+                },
+                bw,
+                32.,
+            );
             let (v, button) = self.ui.hit("browse", r, free);
             boxy(
                 r,
@@ -699,10 +903,10 @@ impl App {
         // final display pixels for the whole transition, including at high DPI.
         if position < 0. {
             self.export_settings(l, false);
-        } else if let Some(editor) = &mut self.editor {
-            if let Some(action) = editor.paint(r, &self.fonts, &mut self.ui, !closing) {
-                self.finish_editor(action);
-            }
+        } else if let Some(editor) = &mut self.editor
+            && let Some(action) = editor.paint(r, &self.fonts, &mut self.ui, !closing)
+        {
+            self.finish_editor(action);
         }
         let cover = 1. - position.abs();
         if cover > 0. {
@@ -722,10 +926,21 @@ impl App {
         let pad = 24.;
         let x = r.x + pad;
         let w = r.w - 2. * pad;
-        self.fonts
-            .text("Export settings", x, r.y + 45., 25, true, rgb(0xf0edf7));
-        if self.video_source || self.jpeg_settings() {
-            let area = Rect::new(r.right() - pad - 88., r.y + 21., 88., 30.);
+        let free = self.job.is_none() && self.picker.is_none();
+        let enabled = interactive && free && self.menu.is_none();
+        if self.video_source {
+            self.segments(Rect::new(x, r.y + 16., w, 38.), false, enabled);
+        } else {
+            self.fonts
+                .text("Export settings", x, r.y + 45., 25, true, rgb(0xf0edf7));
+        }
+        if self.video_source && !self.compress || self.jpeg_settings() {
+            let area = Rect::new(
+                r.right() - pad - 88.,
+                r.y + if self.video_source { 126. } else { 21. },
+                88.,
+                30.,
+            );
             let (v, open) = self.ui.hit(
                 "advanced-video",
                 area,
@@ -760,8 +975,6 @@ impl App {
             }
         }
         let source = Rect::new(x, r.y + 65., w, 53.);
-        let free = self.job.is_none() && self.picker.is_none();
-        let enabled = interactive && free && self.menu.is_none();
         let (s, click) = self.ui.hit("source", source, enabled);
         boxy(
             source,
@@ -787,7 +1000,10 @@ impl App {
             rgb(0xe0dce9),
         );
         if let Some(path) = &self.input {
-            let format = source_format(path);
+            let mut format = source_format(path);
+            if self.info.as_ref().is_some_and(|info| info.hdr) {
+                format.push_str(" · HDR");
+            }
             let badge = self.fonts.fit(&format, (w - 175.).max(60.), 12, true);
             let bw = self.fonts.width(&badge, 12, true) + 14.;
             let left = fx + 43.;
@@ -822,8 +1038,31 @@ impl App {
         if click {
             self.pick(Pick::Source);
         }
-        let format = Rect::new(x, r.y + 157., w, 44.);
-        let dest = Rect::new(x, r.y + 238., w, 44.);
+        let format = Rect::new(
+            x,
+            r.y + if self.video_source { 164. } else { 157. },
+            if self.compress { w * 0.43 } else { w },
+            44.,
+        );
+        let dest = Rect::new(
+            x,
+            r.y + if !self.video_source {
+                238.
+            } else if l.stack {
+                322.
+            } else {
+                333.
+            },
+            w,
+            44.,
+        );
+        if self.compress {
+            let start = format.right() + 12.;
+            self.size_field(
+                Rect::new(start, format.y, x + w - start, 44.),
+                enabled && self.info.is_some(),
+            );
+        }
         self.fonts
             .text("Output format", x, format.y - 10., 14, true, rgb(0xc7c1d3));
         self.fonts
@@ -875,7 +1114,7 @@ impl App {
                 rgb(0xaba2bb),
             );
             self.fonts.text(
-                &self.fonts.fit(&label, w - 74., 15, false),
+                &self.fonts.fit(&label, rect.w - 68., 15, false),
                 x + 39.,
                 rect.y + 28.,
                 15,
@@ -895,8 +1134,13 @@ impl App {
                 self.toggle(kind);
             }
         }
+        if self.video_source {
+            self.fonts
+                .text("Dynamic range", x, r.y + 232., 14, true, rgb(0xc7c1d3));
+            self.video_details(Rect::new(x, r.y + 242., w, 34.), enabled);
+        }
         let button = Rect::new(x, r.bottom() - pad - 43., w, 43.);
-        let ready = has_formats && free;
+        let ready = self.can_export() && free;
         let (v, clicked) = self.ui.hit(
             "export",
             button,
@@ -921,9 +1165,15 @@ impl App {
             fill,
         );
         let text = if self.job.is_some() {
-            "Exporting…"
+            if self.compress {
+                "Compressing…"
+            } else {
+                "Exporting…"
+            }
         } else if self.output.is_some() {
             "Show exported file"
+        } else if self.compress {
+            "Compress video"
         } else {
             "Export file"
         };
@@ -1036,15 +1286,21 @@ impl App {
                     alpha(rgb(0xd8b9ff), a),
                 );
             }
+            let show_ext = !ext.is_empty() && line.w >= 170.;
             self.fonts.text(
-                &self.fonts.fit(name, line.w - 86., 14, selected),
+                &self.fonts.fit(
+                    name,
+                    line.w - if show_ext { 86. } else { 43. },
+                    14,
+                    selected,
+                ),
                 line.x + 11.,
                 line.y + 21.,
                 14,
                 selected,
                 alpha(rgb(0xece6f4), a),
             );
-            if !ext.is_empty() {
+            if show_ext {
                 let ew = self.fonts.width(ext, 12, false);
                 self.fonts.text(
                     ext,
@@ -1096,8 +1352,32 @@ impl App {
             (e.clone(), rgb(0xffb6a4))
         } else if let Some(o) = &self.output {
             (format!("Exported  ·  {}", o.display()), rgb(0x9bd9bd))
-        } else if self.job.is_some() {
-            ("Export in progress".into(), rgb(0xc8b3fa))
+        } else if let Some(job) = &self.job {
+            (
+                format!(
+                    "{}  ·  {:.0}s",
+                    job.status,
+                    job.started.elapsed().as_secs_f32()
+                ),
+                rgb(0xc8b3fa),
+            )
+        } else if self.probe.is_some() {
+            ("Reading video details…".into(), rgb(0xc8b3fa))
+        } else if self.compress {
+            (
+                if self.estimate().is_ok() {
+                    format!(
+                        "Target  ·  {} MB  ·  {:.0}% smaller",
+                        self.size_mb,
+                        100. * (1.
+                            - self.target_size().unwrap_or_default() as f64
+                                / self.input_size.max(1) as f64)
+                    )
+                } else {
+                    "Choose a target size".into()
+                },
+                rgb(0xb8a9ce),
+            )
         } else if self.input.is_some() {
             ("Ready to export".into(), rgb(0xb8a9ce))
         } else {
@@ -1209,13 +1489,13 @@ fn source_format(path: &Path) -> String {
 }
 
 fn file_size(bytes: u64) -> String {
-    if bytes < 1024 {
+    if bytes < 1000 {
         format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.)
-    } else if bytes < 1024 * 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / 1048576.)
+    } else if bytes < 1_000_000 {
+        format!("{:.1} KB", bytes as f64 / 1000.)
+    } else if bytes < 1_000_000_000 {
+        format!("{:.1} MB", bytes as f64 / 1e6)
     } else {
-        format!("{:.2} GB", bytes as f64 / 1073741824.)
+        format!("{:.2} GB", bytes as f64 / 1e9)
     }
 }

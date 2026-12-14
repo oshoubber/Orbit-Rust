@@ -19,11 +19,21 @@ Choose a Windows x64 download from the [latest release](https://github.com/oshou
 
 Drop a file onto the window, choose an output format, and click **Export file**. Orbit saves beside the source file by default. Use **Save to** to choose another folder.
 
-For video, open **Advanced** to set the width, height, frame rate, or bitrate, or to remove audio. The portable build includes FFmpeg. Some document, font, and data conversions require additional tools.
+For images, select **JPG (image)** to show **Advanced**. Set quality and the background color used to blend transparency. Choose **JXL** for lossless JPEG XL export with transparency. Some document, font, and data conversions require additional tools.
+
+## Video
+
+Use **Compress** to fit a video into a smaller file. Pick MP4, MKV, MOV, or WebM and type the target size in decimal MB. Orbit shows the planned resolution, frame rate, and estimated savings. It adjusts bitrate and can reduce resolution or frame rate for smaller targets. Orbit checks the result and retries once if needed. The original stays untouched.
+
+![Compression controls showing a 20 MB target and an estimated 79 percent reduction](docs/screenshots/compression.png)
+
+For HDR recordings, Orbit detects PQ and HLG and defaults to **HDR** under **Dynamic range** on supported formats. MP4 uses 10-bit HEVC for HDR playback. For players that have trouble with HDR, choose **MP4** and **SDR**. Orbit tone maps the picture to BT.709 and writes 8-bit H.264 video with AAC audio when present. Formats limited to SDR show a notice.
+
+Use **Convert** for other formats or open **Advanced** to set width, height, frame rate, bitrate, or mute audio. These settings are separate from the automatic compression profile.
 
 ![Advanced video settings with a 1280 × 720 resolution, source frame rate, automatic bitrate, and audio enabled](docs/screenshots/video-settings.png)
 
-For images, select **JPG (image)** to show **Advanced**. Set quality and the background color used to blend transparency. Choose **JXL** for lossless JPEG XL export with transparency.
+The portable app includes FFmpeg. Orbit can copy compatible streams when switching containers. When encoding is needed, it tries hardware acceleration on supported NVIDIA, Intel, and AMD adapters with a software fallback. The status bar shows the selected encoder during export.
 
 ## Build from source
 
@@ -45,6 +55,13 @@ For public release builds, set `$env:CARGO_HOME` to a cache outside your Windows
 To publish a release, update both package versions and Cargo.lock, commit, and push an annotated `vX.Y.Z` tag. GitHub Actions tests the tagged build and publishes both Windows downloads using the tag message as release notes.
 
 From the repository root, use `cargo run --locked` to launch a development build and `cargo test --locked` to run the tests. For media conversions with the bundled FFmpeg, run the packaged app from `dist\`.
+
+After packaging, run the full media tests with synthetic inputs from PowerShell.
+
+```powershell
+$env:CONVERTER_BIN_FFMPEG = (Resolve-Path .\dist\engines\ffmpeg\ffmpeg.exe).Path
+cargo test --locked --release --workspace -- --include-ignored
+```
 
 ## Credits
 
